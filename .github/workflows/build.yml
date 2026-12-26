@@ -83,7 +83,7 @@ jobs:
               android:canPerformGestures="true"
               android:canRetrieveWindowContent="true"
               android:notificationTimeout="50"
-              android:packageNames="com.android.chrome"/>
+              android:packageNames="com.android.chrome,ai.character.app"/>
           END
 
           cat > app/src/main/java/com/me/closer/MainActivity.java <<'END'
@@ -126,6 +126,7 @@ jobs:
 
               @Override public void onAccessibilityEvent(AccessibilityEvent e) {
                   updateShields();
+                  blockSites(e);
                   if (busy || !isIncognito(getRootInActiveWindow())) return;
                   busy = true;
                   menuTaps = 0;
@@ -292,6 +293,45 @@ jobs:
                   handler.removeCallbacksAndMessages(null);
                   removeShields();
                   return false;
+              }
+
+              private static final String[] BLOCKED = {"character.ai", "c.ai"};
+              private long lastBlock = 0;
+
+              private void blockSites(AccessibilityEvent e) {
+                  if (System.currentTimeMillis() - lastBlock < 1500) return;
+
+                  if ("ai.character.app".contentEquals(String.valueOf(e.getPackageName()))) {
+                      block();
+                      performGlobalAction(GLOBAL_ACTION_HOME);
+                      return;
+                  }
+
+                  AccessibilityNodeInfo root = getRootInActiveWindow();
+                  if (root == null) return;
+                  AccessibilityNodeInfo bar = byId(root, "url_bar");
+                  if (bar == null || bar.isFocused() || bar.getText() == null) return;
+
+                  // Keep only the site name: drop https://, the path and anything after it
+                  String host = bar.getText().toString().trim().toLowerCase()
+                      .replaceFirst("^https?://", "").split("[/?#:]", 2)[0];
+                  for (String site : BLOCKED) {
+                      if (host.equals(site) || host.endsWith("." + site)) {
+                          block();
+                          startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,
+                                  android.net.Uri.parse("https://www.google.com"))
+                              .setPackage(CHROME)
+                              .putExtra(android.provider.Browser.EXTRA_APPLICATION_ID, CHROME)
+                              .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+                          return;
+                      }
+                  }
+              }
+
+              private void block() {
+                  lastBlock = System.currentTimeMillis();
+                  getSystemService(Vibrator.class).vibrate(
+                      VibrationEffect.createOneShot(1000, VibrationEffect.DEFAULT_AMPLITUDE));
               }
 
               @Override public void onInterrupt() {}
