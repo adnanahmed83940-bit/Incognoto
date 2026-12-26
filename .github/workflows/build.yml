@@ -125,6 +125,7 @@ jobs:
               private int menuTaps = 0;
 
               @Override public void onAccessibilityEvent(AccessibilityEvent e) {
+                  updateShields();
                   if (busy || !isIncognito(getRootInActiveWindow())) return;
                   busy = true;
                   menuTaps = 0;
@@ -208,6 +209,89 @@ jobs:
                   path.moveTo(r.centerX(), r.centerY());
                   return dispatchGesture(new GestureDescription.Builder()
                       .addStroke(new GestureDescription.StrokeDescription(path, 0, 50)).build(), null, null);
+              }
+
+              private final java.util.List<android.view.View> shields = new java.util.ArrayList<>();
+              private String covered = "";
+              private final Runnable refresh = this::updateShields;
+
+              // Puts an invisible touch-absorbing patch over each incognito button
+              private void updateShields() {
+                  handler.removeCallbacks(refresh);
+                  java.util.List<android.graphics.Rect> spots = new java.util.ArrayList<>();
+                  for (AccessibilityWindowInfo w : getWindows()) {
+                      AccessibilityNodeInfo root = w.getRoot();
+                      if (root != null && CHROME.contentEquals(String.valueOf(root.getPackageName())))
+                          findButtons(root, spots);
+                  }
+                  if (!spots.toString().equals(covered)) {
+                      removeShields();
+                      covered = spots.toString();
+                      for (android.graphics.Rect r : spots) addShield(r);
+                  }
+                  // Keep checking so a patch never stays behind after its button has gone
+                  if (!shields.isEmpty()) handler.postDelayed(refresh, 100);
+              }
+
+              private void findButtons(AccessibilityNodeInfo n, java.util.List<android.graphics.Rect> spots) {
+                  if (n == null || "android.webkit.WebView".contentEquals(String.valueOf(n.getClassName()))) return;
+                  if (n.isVisibleToUser() && (isButtonLabel(n.getText()) || isButtonLabel(n.getContentDescription()))) {
+                      // Cover the whole button or menu row, not only its text
+                      android.graphics.Rect r = new android.graphics.Rect();
+                      n.getBoundsInScreen(r);
+                      float tallest = 90 * getResources().getDisplayMetrics().density;
+                      for (AccessibilityNodeInfo p = n; p != null; p = p.getParent()) {
+                          if (!p.isClickable()) continue;
+                          android.graphics.Rect whole = new android.graphics.Rect();
+                          p.getBoundsInScreen(whole);
+                          if (whole.height() <= tallest) r = whole;
+                          break;
+                      }
+                      if (!r.isEmpty() && !spots.contains(r)) spots.add(r);
+                  }
+                  for (int i = 0; i < n.getChildCount(); i++) findButtons(n.getChild(i), spots);
+              }
+
+              private boolean isButtonLabel(CharSequence c) {
+                  if (c == null) return false;
+                  String t = c.toString().trim().toLowerCase();
+                  return t.equals("incognito") || t.equals("new incognito tab")
+                      || t.equals("open new incognito tab") || t.equals("open in incognito tab");
+              }
+
+              private void addShield(android.graphics.Rect r) {
+                  android.view.View shield = new android.view.View(this);
+                  shield.setOnTouchListener((v, event) -> true);
+                  android.view.WindowManager.LayoutParams lp = new android.view.WindowManager.LayoutParams(
+                      r.width(), r.height(),
+                      android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                      android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                          | android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                          | android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                      android.graphics.PixelFormat.TRANSLUCENT);
+                  lp.gravity = android.view.Gravity.TOP | android.view.Gravity.LEFT;
+                  lp.x = r.left;
+                  lp.y = r.top;
+                  if (android.os.Build.VERSION.SDK_INT >= 30) {
+                      lp.setFitInsetsTypes(0);
+                      lp.layoutInDisplayCutoutMode =
+                          android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+                  }
+                  getSystemService(android.view.WindowManager.class).addView(shield, lp);
+                  shields.add(shield);
+              }
+
+              private void removeShields() {
+                  for (android.view.View v : shields)
+                      getSystemService(android.view.WindowManager.class).removeView(v);
+                  shields.clear();
+                  covered = "";
+              }
+
+              @Override public boolean onUnbind(android.content.Intent i) {
+                  handler.removeCallbacksAndMessages(null);
+                  removeShields();
+                  return false;
               }
 
               @Override public void onInterrupt() {}
