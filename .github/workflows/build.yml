@@ -1,0 +1,258 @@
+name: Build APK
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Write app source
+        run: |
+          mkdir -p app/src/main/java/com/me/closer app/src/main/res/xml
+
+          cat > settings.gradle <<'END'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          END
+
+          cat > app/build.gradle <<'END'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+              namespace 'com.me.closer'
+              compileSdk 35
+              defaultConfig {
+                  applicationId 'com.me.closer'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          END
+
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/icon.xml <<'END'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+            <path android:fillColor="#202338" android:pathData="M0,0h108v108h-108z"/>
+            <path android:fillColor="#E8EAF6" android:fillType="evenOdd"
+                android:pathData="M22,44 Q38,34 54,45 Q70,34 86,44 Q88,70 70,72 Q60,72 54,62 Q48,72 38,72 Q20,70 22,44 Z M32,52 Q39,45 47,54 Q39,62 32,52 Z M76,52 Q69,45 61,54 Q69,62 76,52 Z"/>
+            <path android:strokeColor="#FF4D4D" android:strokeWidth="7" android:strokeLineCap="round"
+                android:pathData="M34,34 L74,74 M74,34 L34,74"/>
+          </vector>
+          END
+
+          cat > app/src/main/AndroidManifest.xml <<'END'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.VIBRATE"/>
+            <application android:label="Incognito Closer" android:icon="@drawable/icon">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service android:name=".CloserService" android:exported="true"
+                  android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                <intent-filter>
+                  <action android:name="android.accessibilityservice.AccessibilityService"/>
+                </intent-filter>
+                <meta-data android:name="android.accessibilityservice"
+                    android:resource="@xml/service"/>
+              </service>
+            </application>
+          </manifest>
+          END
+
+          cat > app/src/main/res/xml/service.xml <<'END'
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagReportViewIds|flagIncludeNotImportantViews|flagRetrieveInteractiveWindows"
+              android:canPerformGestures="true"
+              android:canRetrieveWindowContent="true"
+              android:notificationTimeout="0"
+              android:packageNames="com.android.chrome"/>
+          END
+
+          cat > app/src/main/java/com/me/closer/MainActivity.java <<'END'
+          package com.me.closer;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.widget.Button;
+
+          public class MainActivity extends Activity {
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  Button button = new Button(this);
+                  button.setText("Turn on Incognito Closer in Accessibility");
+                  button.setOnClickListener(v ->
+                      startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+                  setContentView(button);
+              }
+          }
+          END
+
+          cat > app/src/main/java/com/me/closer/CloserService.java <<'END'
+          package com.me.closer;
+          import android.accessibilityservice.AccessibilityService;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.os.VibrationEffect;
+          import android.os.Vibrator;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.view.accessibility.AccessibilityNodeInfo;
+
+          public class CloserService extends AccessibilityService {
+              private static final String ID = "com.android.chrome:id/";
+              private final Handler handler = new Handler(Looper.getMainLooper());
+              private boolean busy = false;
+
+              @Override public void onAccessibilityEvent(AccessibilityEvent e) {
+                  if (busy || !isIncognito(getRootInActiveWindow())) return;
+                  busy = true;
+                  getSystemService(Vibrator.class).vibrate(
+                      VibrationEffect.createOneShot(1000, VibrationEffect.DEFAULT_AMPLITUDE));
+                  // Pull down notifications and tap "Close all Incognito tabs"
+                  watchTouches();
+                  performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS);
+                  step(0, 0);
+              }
+
+              private void step(int stage, int tries) {
+                  handler.postDelayed(() -> {
+                      for (AccessibilityNodeInfo root : roots()) {
+                          if (!"com.android.systemui".contentEquals(String.valueOf(root.getPackageName()))) continue;
+                          if (click(byText(root, "incognito tabs"))) { closeShade(); return; }
+                          if (tries % 25 == 24) scroll(root);
+                      }
+                      // Swiped away? Pull the panel down again
+                      if (tries % 5 == 4) performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS);
+                      if (tries < 750) // about 15 seconds or more step(stage, tries + 1);
+                      else closeShade(); // could not find the notification
+                  }, 20);
+              }
+
+              private boolean scroll(AccessibilityNodeInfo n) {
+                  if (n == null) return false;
+                  if (n.isScrollable() && n.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) return true;
+                  for (int i = 0; i < n.getChildCount(); i++)
+                      if (scroll(n.getChild(i))) return true;
+                  return false;
+              }
+
+              private void closeShade() {
+                  handler.postDelayed(() -> {
+                      if (android.os.Build.VERSION.SDK_INT >= 31)
+                          performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE);
+                      finish();
+                  }, 30);
+              }
+
+              private java.util.List<AccessibilityNodeInfo> roots() {
+                  java.util.List<AccessibilityNodeInfo> list = new java.util.ArrayList<>();
+                  AccessibilityNodeInfo active = getRootInActiveWindow();
+                  if (active != null) list.add(active);
+                  for (android.view.accessibility.AccessibilityWindowInfo w : getWindows()) {
+                      AccessibilityNodeInfo r = w.getRoot();
+                      if (r != null) list.add(r);
+                  }
+                  return list;
+              }
+
+              private void finish() {
+                  stopWatching();
+                  handler.postDelayed(() -> busy = false, 250);
+              }
+
+              private android.view.View watcher;
+
+              // A tiny invisible window that is told about touches elsewhere, without blocking them
+              private void watchTouches() {
+                  if (watcher != null) return;
+                  watcher = new android.view.View(this);
+                  watcher.setOnTouchListener((v, event) -> {
+                      getSystemService(Vibrator.class).vibrate(
+                          VibrationEffect.createOneShot(200, VibrationEffect.DEFAULT_AMPLITUDE));
+                      return false;
+                  });
+                  getSystemService(android.view.WindowManager.class).addView(watcher,
+                      new android.view.WindowManager.LayoutParams(1, 1,
+                          android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                          android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                              | android.view.WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+                          android.graphics.PixelFormat.TRANSLUCENT));
+              }
+
+              private void stopWatching() {
+                  if (watcher == null) return;
+                  getSystemService(android.view.WindowManager.class).removeView(watcher);
+                  watcher = null;
+              }
+
+              private boolean isIncognito(AccessibilityNodeInfo root) {
+                  if (root == null) return false;
+                  return byId(root, "new_tab_incognito_container") != null
+                      || byId(root, "new_tab_incognito_title") != null
+                      || byText(root, "gone incognito") != null
+                      || byText(root, "re incognito") != null;
+              }
+
+              private AccessibilityNodeInfo byId(AccessibilityNodeInfo root, String id) {
+                  if (root == null) return null;
+                  for (AccessibilityNodeInfo n : root.findAccessibilityNodeInfosByViewId(ID + id))
+                      if (n.isVisibleToUser()) return n;
+                  return null;
+              }
+
+              private AccessibilityNodeInfo byText(AccessibilityNodeInfo n, String text) {
+                  if (n == null) return null;
+                  // Skip web page content so articles about incognito don't trigger it
+                  if ("android.webkit.WebView".contentEquals(String.valueOf(n.getClassName()))) return null;
+                  CharSequence t = n.getText();
+                  if (t != null && n.isVisibleToUser() && t.toString().toLowerCase().contains(text)) return n;
+                  for (int i = 0; i < n.getChildCount(); i++) {
+                      AccessibilityNodeInfo found = byText(n.getChild(i), text);
+                      if (found != null) return found;
+                  }
+                  return null;
+              }
+
+              private boolean click(AccessibilityNodeInfo node) {
+                  if (node == null) return false;
+                  for (AccessibilityNodeInfo n = node; n != null; n = n.getParent())
+                      if (n.isClickable() && n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+                  android.graphics.Rect r = new android.graphics.Rect();
+                  node.getBoundsInScreen(r);
+                  if (r.isEmpty()) return false;
+                  android.graphics.Path path = new android.graphics.Path();
+                  path.moveTo(r.centerX(), r.centerY());
+                  return dispatchGesture(new android.accessibilityservice.GestureDescription.Builder()
+                      .addStroke(new android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 50))
+                      .build(), null, null);
+              }
+
+              @Override public void onInterrupt() {}
+          }
+          END
+
+      - name: Build
+        run: gradle :app:assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: incognito-closer-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
