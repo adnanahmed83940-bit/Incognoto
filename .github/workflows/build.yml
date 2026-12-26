@@ -19,6 +19,12 @@ jobs:
         run: |
           mkdir -p app/src/main/java/com/me/closer app/src/main/res/xml
 
+          mkdir -p app/src/main/assets
+          pip download nudenet==3.4.2 --no-deps -d nn
+          unzip -j nn/*.whl nudenet/320n.onnx -d app/src/main/assets
+          curl -sfL https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/porn-only/hosts -o hosts.txt
+          grep '^0\.0\.0\.0 ' hosts.txt | awk '{print $2}' > app/src/main/assets/adult.txt
+
           cat > settings.gradle <<'END'
           pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
           dependencyResolutionManagement { repositories { google(); mavenCentral() } }
@@ -36,8 +42,10 @@ jobs:
                   targetSdk 34
                   versionCode 1
                   versionName '1.0'
+                  ndk { abiFilters 'arm64-v8a' }
               }
           }
+          dependencies { implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.20.0' }
           END
 
           mkdir -p app/src/main/res/drawable
@@ -88,9 +96,135 @@ jobs:
               android:accessibilityFeedbackType="feedbackGeneric"
               android:accessibilityFlags="flagReportViewIds|flagIncludeNotImportantViews|flagRetrieveInteractiveWindows"
               android:canPerformGestures="true"
+              android:canTakeScreenshot="true"
               android:canRetrieveWindowContent="true"
               android:notificationTimeout="0"
-              android:packageNames="com.android.chrome,ai.character.app,com.android.settings,com.samsung.accessibility,com.android.vending,com.google.android.packageinstaller,com.samsung.android.packageinstaller,com.microsoft.emmx,org.mozilla.firefox,org.mozilla.focus,com.sec.android.app.sbrowser,com.opera.browser,com.opera.mini.native,com.opera.gx,com.UCMobile.intl,com.brave.browser,com.duckduckgo.mobile.android,com.yandex.browser"/>
+              android:packageNames="com.android.chrome,ai.character.app,com.twitter.android,com.android.settings,com.samsung.accessibility,com.android.vending,com.google.android.packageinstaller,com.samsung.android.packageinstaller,com.microsoft.emmx,org.mozilla.firefox,org.mozilla.focus,com.sec.android.app.sbrowser,com.opera.browser,com.opera.mini.native,com.opera.gx,com.UCMobile.intl,com.brave.browser,com.duckduckgo.mobile.android,com.yandex.browser"/>
+          END
+
+          cat > app/src/main/java/com/me/closer/Scanner.java <<'END'
+          package com.me.closer;
+          import ai.onnxruntime.OnnxTensor;
+          import ai.onnxruntime.OrtEnvironment;
+          import ai.onnxruntime.OrtSession;
+          import android.accessibilityservice.AccessibilityService;
+          import android.graphics.Bitmap;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.os.PowerManager;
+          import android.view.Display;
+          import android.view.accessibility.AccessibilityNodeInfo;
+          import java.io.ByteArrayOutputStream;
+          import java.io.InputStream;
+          import java.nio.FloatBuffer;
+          import java.util.Arrays;
+          import java.util.Collections;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+
+          // Looks at the screen for nudity. Screenshots stay in memory and are never saved or sent.
+          class Scanner {
+              private static final int SIZE = 320;
+              // Exposed buttocks, female breast, female genitals, anus, male genitals
+              private static final int[] EXPOSED = {2, 3, 4, 6, 14};
+              private static final float STRICTNESS = 0.45f; // lower = stricter, more false alarms
+
+              private final AccessibilityService service;
+              private final Runnable onNudity;
+              private final Handler handler = new Handler(Looper.getMainLooper());
+              private final ExecutorService worker = Executors.newSingleThreadExecutor();
+              private OrtSession model;
+              private int lastClean = 0;
+
+              Scanner(AccessibilityService service, Runnable onNudity) {
+                  this.service = service;
+                  this.onNudity = onNudity;
+                  worker.execute(() -> {
+                      try (InputStream in = service.getAssets().open("320n.onnx")) {
+                          ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                          byte[] chunk = new byte[65536];
+                          for (int n; (n = in.read(chunk)) > 0; ) bytes.write(chunk, 0, n);
+                          model = OrtEnvironment.getEnvironment()
+                              .createSession(bytes.toByteArray(), new OrtSession.SessionOptions());
+                      } catch (Exception e) {
+                          android.util.Log.e("Incognoto", "model", e);
+                      }
+                  });
+                  handler.post(tick);
+              }
+
+              private final Runnable tick = new Runnable() {
+                  @Override public void run() {
+                      handler.postDelayed(this, 700);
+                      if (android.os.Build.VERSION.SDK_INT < 30 || !watching()) return;
+                      service.takeScreenshot(Display.DEFAULT_DISPLAY, worker,
+                          new AccessibilityService.TakeScreenshotCallback() {
+                              @Override public void onSuccess(AccessibilityService.ScreenshotResult shot) {
+                                  Bitmap hard = Bitmap.wrapHardwareBuffer(shot.getHardwareBuffer(), shot.getColorSpace());
+                                  Bitmap screen = hard.copy(Bitmap.Config.ARGB_8888, false);
+                                  shot.getHardwareBuffer().close();
+                                  if (isNude(screen)) handler.post(onNudity);
+                              }
+                              @Override public void onFailure(int code) {}
+                          });
+                  }
+              };
+
+              private boolean watching() {
+                  if (!service.getSystemService(PowerManager.class).isInteractive()) return false;
+                  AccessibilityNodeInfo root = service.getRootInActiveWindow();
+                  if (root == null) return false;
+                  String app = String.valueOf(root.getPackageName());
+                  return app.equals("com.android.chrome") || app.equals("com.twitter.android");
+              }
+
+              private boolean isNude(Bitmap screen) {
+                  if (model == null) return false;
+                  // Skip the work when the picture has not changed
+                  Bitmap tiny = Bitmap.createScaledBitmap(screen, 64, 64, true);
+                  int[] small = new int[64 * 64];
+                  tiny.getPixels(small, 0, 64, 0, 0, 64, 64);
+                  int print = Arrays.hashCode(small);
+                  if (print == lastClean) return false;
+
+                  // Check three overlapping squares so the tall screen is not squashed
+                  int side = Math.min(screen.getWidth(), screen.getHeight());
+                  int spare = screen.getHeight() - side;
+                  for (int i = 0; i < 3; i++) {
+                      Bitmap square = Bitmap.createBitmap(screen, 0, spare * i / 2, side, side);
+                      if (score(Bitmap.createScaledBitmap(square, SIZE, SIZE, true)) >= STRICTNESS) return true;
+                  }
+                  lastClean = print;
+                  return false;
+              }
+
+              private float score(Bitmap image) {
+                  int[] pixels = new int[SIZE * SIZE];
+                  image.getPixels(pixels, 0, SIZE, 0, 0, SIZE, SIZE);
+                  float[] input = new float[3 * SIZE * SIZE];
+                  for (int i = 0; i < pixels.length; i++) {
+                      input[i] = ((pixels[i] >> 16) & 255) / 255f;
+                      input[pixels.length + i] = ((pixels[i] >> 8) & 255) / 255f;
+                      input[2 * pixels.length + i] = (pixels[i] & 255) / 255f;
+                  }
+                  try (OnnxTensor tensor = OnnxTensor.createTensor(OrtEnvironment.getEnvironment(),
+                               FloatBuffer.wrap(input), new long[] {1, 3, SIZE, SIZE});
+                       OrtSession.Result result = model.run(Collections.singletonMap("images", tensor))) {
+                      float[][] out = ((float[][][]) result.get(0).getValue())[0];
+                      float best = 0;
+                      for (int type : EXPOSED)
+                          for (float value : out[4 + type]) best = Math.max(best, value);
+                      return best;
+                  } catch (Exception e) {
+                      return 0;
+                  }
+              }
+
+              void stop() {
+                  handler.removeCallbacksAndMessages(null);
+                  worker.shutdown();
+              }
+          }
           END
 
           cat > app/src/main/java/com/me/closer/Alarm.java <<'END'
@@ -288,6 +422,7 @@ jobs:
           import android.view.accessibility.AccessibilityEvent;
           import android.view.accessibility.AccessibilityNodeInfo;
           import android.view.accessibility.AccessibilityWindowInfo;
+          import java.util.Arrays;
 
           public class CloserService extends AccessibilityService {
               private static final String CHROME = "com.android.chrome";
@@ -463,6 +598,7 @@ jobs:
 
               @Override public boolean onUnbind(android.content.Intent i) {
                   handler.removeCallbacksAndMessages(null);
+                  if (scanner != null) scanner.stop();
                   removeShields();
                   return false;
               }
@@ -487,14 +623,10 @@ jobs:
                   // Keep only the site name: drop https://, the path and anything after it
                   String host = bar.getText().toString().trim().toLowerCase()
                       .replaceFirst("^https?://", "").split("[/?#:]", 2)[0];
-                  for (String site : BLOCKED) {
-                      if (host.equals(site) || host.endsWith("." + site)) {
+                  for (String site = host; site.contains("."); site = site.substring(site.indexOf('.') + 1)) {
+                      if (Arrays.asList(BLOCKED).contains(site) || adultSites.contains(site)) {
                           block();
-                          startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,
-                                  android.net.Uri.parse("https://www.google.com"))
-                              .setPackage(CHROME)
-                              .putExtra(android.provider.Browser.EXTRA_APPLICATION_ID, CHROME)
-                              .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+                          toGoogle();
                           return;
                       }
                   }
@@ -558,6 +690,36 @@ jobs:
                   getSystemService(Vibrator.class).vibrate(
                       VibrationEffect.createOneShot(1000, VibrationEffect.DEFAULT_AMPLITUDE));
                   return true;
+              }
+
+              private final java.util.Set<String> adultSites = new java.util.HashSet<>();
+              private Scanner scanner;
+
+              @Override protected void onServiceConnected() {
+                  new Thread(() -> {
+                      java.util.Set<String> list = new java.util.HashSet<>();
+                      try (java.io.BufferedReader in = new java.io.BufferedReader(
+                              new java.io.InputStreamReader(getAssets().open("adult.txt")))) {
+                          for (String line; (line = in.readLine()) != null; ) list.add(line.trim());
+                      } catch (java.io.IOException e) {
+                          android.util.Log.e("Incognoto", "list", e);
+                      }
+                      handler.post(() -> adultSites.addAll(list));
+                  }).start();
+                  if (scanner != null) scanner.stop();
+                  scanner = new Scanner(this, () -> {
+                      if (System.currentTimeMillis() - lastBlock < 1500) return;
+                      block();
+                      toGoogle();
+                  });
+              }
+
+              private void toGoogle() {
+                  startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,
+                          android.net.Uri.parse("https://www.google.com"))
+                      .setPackage(CHROME)
+                      .putExtra(android.provider.Browser.EXTRA_APPLICATION_ID, CHROME)
+                      .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
               }
 
               @Override public void onInterrupt() {}
