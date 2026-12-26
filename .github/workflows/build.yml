@@ -56,7 +56,7 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'END'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <uses-permission android:name="android.permission.VIBRATE"/>
-            <application android:label="Incognito Closer" android:icon="@drawable/icon">
+            <application android:label="Incognoto" android:icon="@drawable/icon">
               <activity android:name=".MainActivity" android:exported="true">
                 <intent-filter>
                   <action android:name="android.intent.action.MAIN"/>
@@ -98,7 +98,7 @@ jobs:
               @Override protected void onCreate(Bundle b) {
                   super.onCreate(b);
                   Button button = new Button(this);
-                  button.setText("Turn on Incognito Closer in Accessibility");
+                  button.setText("Turn on Incognoto in Accessibility");
                   button.setOnClickListener(v ->
                       startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
                   setContentView(button);
