@@ -56,7 +56,7 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'END'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <uses-permission android:name="android.permission.VIBRATE"/>
-            <application android:label="Incognoto" android:icon="@drawable/icon">
+            <application android:label="Incognoto" android:icon="@drawable/icon" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true">
                 <intent-filter>
                   <action android:name="android.intent.action.MAIN"/>
@@ -82,56 +82,114 @@ jobs:
               android:accessibilityFlags="flagReportViewIds|flagIncludeNotImportantViews|flagRetrieveInteractiveWindows"
               android:canPerformGestures="true"
               android:canRetrieveWindowContent="true"
-              android:notificationTimeout="50"
-              android:packageNames="com.android.chrome,ai.character.app,com.android.settings,com.samsung.accessibility,com.android.vending,com.google.android.packageinstaller,com.samsung.android.packageinstaller"/>
+              android:notificationTimeout="0"
+              android:packageNames="com.android.chrome,ai.character.app,com.android.settings,com.samsung.accessibility,com.android.vending,com.google.android.packageinstaller,com.samsung.android.packageinstaller,com.microsoft.emmx,org.mozilla.firefox,org.mozilla.focus,com.sec.android.app.sbrowser,com.opera.browser,com.opera.mini.native,com.opera.gx,com.UCMobile.intl,com.brave.browser,com.duckduckgo.mobile.android,com.yandex.browser"/>
           END
 
           cat > app/src/main/java/com/me/closer/MainActivity.java <<'END'
           package com.me.closer;
           import android.app.Activity;
+          import android.app.AlertDialog;
           import android.content.Intent;
           import android.content.SharedPreferences;
+          import android.graphics.Color;
+          import android.graphics.drawable.GradientDrawable;
           import android.os.Bundle;
           import android.provider.Settings;
+          import android.view.Gravity;
           import android.widget.Button;
+          import android.widget.ImageView;
           import android.widget.LinearLayout;
+          import android.widget.TextView;
+          import com.me.closer.R;
 
           public class MainActivity extends Activity {
+              private SharedPreferences prefs;
+              private LinearLayout page;
+
               @Override protected void onCreate(Bundle b) {
                   super.onCreate(b);
-                  SharedPreferences prefs = getSharedPreferences("lock", MODE_PRIVATE);
-                  LinearLayout page = new LinearLayout(this);
-                  page.setOrientation(LinearLayout.VERTICAL);
-                  page.setPadding(40, 200, 40, 40);
+                  prefs = getSharedPreferences("lock", MODE_PRIVATE);
+              }
 
-                  Button turnOn = new Button(this);
-                  turnOn.setText("1. Turn on Incognoto in Accessibility");
-                  turnOn.setOnClickListener(v ->
+              // Redraw every time you come back, so the status stays up to date
+              @Override protected void onResume() {
+                  super.onResume();
+                  draw();
+              }
+
+              private void draw() {
+                  page = new LinearLayout(this);
+                  page.setOrientation(LinearLayout.VERTICAL);
+                  page.setGravity(Gravity.CENTER_HORIZONTAL);
+                  page.setBackgroundColor(Color.parseColor("#202338"));
+                  page.setPadding(dp(24), dp(64), dp(24), dp(24));
+
+                  ImageView logo = new ImageView(this);
+                  logo.setImageResource(R.drawable.icon);
+                  page.addView(logo, new LinearLayout.LayoutParams(dp(96), dp(96)));
+                  text("Incognoto", 32, "#FFFFFF");
+
+                  String enabled = Settings.Secure.getString(getContentResolver(),
+                      Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+                  boolean on = enabled != null && enabled.contains(getPackageName() + "/");
+                  boolean locked = prefs.getBoolean("locked", false);
+                  long at = prefs.getLong("unlockAt", 0), now = System.currentTimeMillis();
+                  boolean pending = at != 0 && now < at + 3600000L;
+
+                  text(on ? "● Protection is on" : "● Protection is off", 18, on ? "#6EE7A0" : "#FF6B6B");
+                  text(!locked ? "Not locked" : !pending ? "Locked"
+                      : now >= at ? "Unlocked for up to 1 hour"
+                      : "Unlock opens " + new java.util.Date(at), 14, "#B8BCD8");
+
+                  button(on ? "Accessibility settings" : "Turn on protection", "#4F5BD5", () ->
                       startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
 
-                  Button lock = new Button(this);
-                  lock.setText("2. Lock me in");
-                  lock.setOnClickListener(v -> {
-                      prefs.edit().putBoolean("locked", true).putLong("unlockAt", 0).apply();
-                      lock.setText("Locked");
-                  });
-
-                  Button unlock = new Button(this);
-                  long at = prefs.getLong("unlockAt", 0);
-                  unlock.setText(at == 0 ? "Request unlock (24 hour wait)"
-                      : "Unlock opens " + new java.util.Date(at) + " for 1 hour");
-                  unlock.setOnClickListener(v -> {
-                      long now = System.currentTimeMillis();
-                      long old = prefs.getLong("unlockAt", 0);
-                      if (old != 0 && now < old + 3600000L) return; // already requested
-                      prefs.edit().putLong("unlockAt", now + 86400000L).apply();
-                      unlock.setText("Unlock opens in 24 hours, for 1 hour");
-                  });
-
-                  page.addView(turnOn);
-                  page.addView(lock);
-                  page.addView(unlock);
+                  if (!locked || (pending && now >= at)) {
+                      button("Lock me in", "#D64550", () -> new AlertDialog.Builder(this)
+                          .setTitle("Lock Incognoto?")
+                          .setMessage("Removing it will take a 24 hour wait. Test everything first.")
+                          .setNegativeButton("Not yet", null)
+                          .setPositiveButton("Lock me in", (d, w) -> {
+                              prefs.edit().putBoolean("locked", true).putLong("unlockAt", 0).apply();
+                              draw();
+                          }).show());
+                  } else if (!pending) {
+                      button("Request unlock (24 hour wait)", "#3A3E5C", () -> {
+                          prefs.edit().putLong("unlockAt", System.currentTimeMillis() + 86400000L).apply();
+                          draw();
+                      });
+                  }
                   setContentView(page);
+              }
+
+              private void text(String words, int size, String color) {
+                  TextView view = new TextView(this);
+                  view.setText(words);
+                  view.setTextSize(size);
+                  view.setTextColor(Color.parseColor(color));
+                  view.setGravity(Gravity.CENTER);
+                  view.setPadding(0, dp(12), 0, 0);
+                  page.addView(view);
+              }
+
+              private void button(String label, String color, Runnable action) {
+                  Button button = new Button(this);
+                  button.setText(label);
+                  button.setAllCaps(false);
+                  button.setTextColor(Color.WHITE);
+                  GradientDrawable shape = new GradientDrawable();
+                  shape.setColor(Color.parseColor(color));
+                  shape.setCornerRadius(dp(16));
+                  button.setBackground(shape);
+                  button.setOnClickListener(v -> action.run());
+                  LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, dp(56));
+                  size.topMargin = dp(20);
+                  page.addView(button, size);
+              }
+
+              private int dp(int value) {
+                  return (int) (value * getResources().getDisplayMetrics().density);
               }
           }
           END
@@ -155,7 +213,7 @@ jobs:
               private int menuTaps = 0;
 
               @Override public void onAccessibilityEvent(AccessibilityEvent e) {
-                  if (guard(e)) return;
+                  if (blockBrowser() || guard(e)) return;
                   updateShields();
                   blockSites(e);
                   if (busy || !isIncognito(getRootInActiveWindow())) return;
@@ -394,6 +452,29 @@ jobs:
                   for (int i = 0; i < n.getChildCount(); i++)
                       if (hasSwitch(n.getChild(i))) return true;
                   return false;
+              }
+
+              // Other browsers are closed off entirely, whatever they call private mode
+              private static final java.util.List<String> OTHER_BROWSERS = java.util.Arrays.asList(
+                  "com.microsoft.emmx",
+                  "org.mozilla.firefox",
+                  "org.mozilla.focus",
+                  "com.sec.android.app.sbrowser",
+                  "com.opera.browser",
+                  "com.opera.mini.native",
+                  "com.opera.gx",
+                  "com.UCMobile.intl",
+                  "com.brave.browser",
+                  "com.duckduckgo.mobile.android",
+                  "com.yandex.browser");
+
+              private boolean blockBrowser() {
+                  AccessibilityNodeInfo root = getRootInActiveWindow();
+                  if (root == null || !OTHER_BROWSERS.contains(String.valueOf(root.getPackageName()))) return false;
+                  performGlobalAction(GLOBAL_ACTION_HOME);
+                  getSystemService(Vibrator.class).vibrate(
+                      VibrationEffect.createOneShot(1000, VibrationEffect.DEFAULT_AMPLITUDE));
+                  return true;
               }
 
               @Override public void onInterrupt() {}
