@@ -141,7 +141,7 @@ jobs:
                       }
                       // Swiped away? Pull the panel down again
                       if (tries % 5 == 4) performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS);
-                      if (tries < 750) // about 15 seconds or more step(stage, tries + 1);
+                      if (tries < 750) step(stage, tries + 1); // about 15 seconds or more
                       else closeShade(); // could not find the notification
                   }, 20);
               }
