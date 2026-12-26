@@ -68,6 +68,13 @@ jobs:
             <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
             <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32"/>
             <uses-permission android:name="android.permission.VIBRATE"/>
+            <queries>
+              <intent>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="https"/>
+              </intent>
+            </queries>
             <application android:label="Incognoto" android:icon="@drawable/icon" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true">
                 <intent-filter>
@@ -98,8 +105,7 @@ jobs:
               android:canPerformGestures="true"
               android:canTakeScreenshot="true"
               android:canRetrieveWindowContent="true"
-              android:notificationTimeout="0"
-              android:packageNames="com.android.chrome,ai.character.app,com.twitter.android,com.android.settings,com.samsung.accessibility,com.android.vending,com.google.android.packageinstaller,com.samsung.android.packageinstaller,com.microsoft.emmx,org.mozilla.firefox,org.mozilla.focus,com.sec.android.app.sbrowser,com.opera.browser,com.opera.mini.native,com.opera.gx,com.UCMobile.intl,com.brave.browser,com.duckduckgo.mobile.android,com.yandex.browser"/>
+              android:notificationTimeout="0"/>
           END
 
           cat > app/src/main/java/com/me/closer/Scanner.java <<'END'
@@ -481,7 +487,7 @@ jobs:
               }
 
               private boolean isIncognito(AccessibilityNodeInfo root) {
-                  if (root == null) return false;
+                  if (root == null || !CHROME.contentEquals(String.valueOf(root.getPackageName()))) return false;
                   return byId(root, "new_tab_incognito_container") != null
                       || byId(root, "new_tab_incognito_title") != null
                       || byText(root, "gone incognito") != null
@@ -681,11 +687,24 @@ jobs:
                   "com.UCMobile.intl",
                   "com.brave.browser",
                   "com.duckduckgo.mobile.android",
-                  "com.yandex.browser");
+                  "com.yandex.browser",
+                  "com.aloha.browser");
+
+              // Any app that offers to open ordinary web links counts as a browser
+              private boolean isOtherBrowser(String app) {
+                  if (app.equals(CHROME) || app.equals(getPackageName())) return false;
+                  if (OTHER_BROWSERS.contains(app)) return true;
+                  android.content.Intent web = new android.content.Intent(android.content.Intent.ACTION_VIEW,
+                          android.net.Uri.parse("https://example.com"))
+                      .addCategory(android.content.Intent.CATEGORY_BROWSABLE)
+                      .setPackage(app);
+                  return !getPackageManager()
+                      .queryIntentActivities(web, android.content.pm.PackageManager.MATCH_ALL).isEmpty();
+              }
 
               private boolean blockBrowser() {
                   AccessibilityNodeInfo root = getRootInActiveWindow();
-                  if (root == null || !OTHER_BROWSERS.contains(String.valueOf(root.getPackageName()))) return false;
+                  if (root == null || !isOtherBrowser(String.valueOf(root.getPackageName()))) return false;
                   performGlobalAction(GLOBAL_ACTION_HOME);
                   getSystemService(Vibrator.class).vibrate(
                       VibrationEffect.createOneShot(1000, VibrationEffect.DEFAULT_AMPLITUDE));
