@@ -83,25 +83,55 @@ jobs:
               android:canPerformGestures="true"
               android:canRetrieveWindowContent="true"
               android:notificationTimeout="50"
-              android:packageNames="com.android.chrome,ai.character.app"/>
+              android:packageNames="com.android.chrome,ai.character.app,com.android.settings,com.samsung.accessibility,com.android.vending,com.google.android.packageinstaller,com.samsung.android.packageinstaller"/>
           END
 
           cat > app/src/main/java/com/me/closer/MainActivity.java <<'END'
           package com.me.closer;
           import android.app.Activity;
           import android.content.Intent;
+          import android.content.SharedPreferences;
           import android.os.Bundle;
           import android.provider.Settings;
           import android.widget.Button;
+          import android.widget.LinearLayout;
 
           public class MainActivity extends Activity {
               @Override protected void onCreate(Bundle b) {
                   super.onCreate(b);
-                  Button button = new Button(this);
-                  button.setText("Turn on Incognoto in Accessibility");
-                  button.setOnClickListener(v ->
+                  SharedPreferences prefs = getSharedPreferences("lock", MODE_PRIVATE);
+                  LinearLayout page = new LinearLayout(this);
+                  page.setOrientation(LinearLayout.VERTICAL);
+                  page.setPadding(40, 200, 40, 40);
+
+                  Button turnOn = new Button(this);
+                  turnOn.setText("1. Turn on Incognoto in Accessibility");
+                  turnOn.setOnClickListener(v ->
                       startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
-                  setContentView(button);
+
+                  Button lock = new Button(this);
+                  lock.setText("2. Lock me in");
+                  lock.setOnClickListener(v -> {
+                      prefs.edit().putBoolean("locked", true).putLong("unlockAt", 0).apply();
+                      lock.setText("Locked");
+                  });
+
+                  Button unlock = new Button(this);
+                  long at = prefs.getLong("unlockAt", 0);
+                  unlock.setText(at == 0 ? "Request unlock (24 hour wait)"
+                      : "Unlock opens " + new java.util.Date(at) + " for 1 hour");
+                  unlock.setOnClickListener(v -> {
+                      long now = System.currentTimeMillis();
+                      long old = prefs.getLong("unlockAt", 0);
+                      if (old != 0 && now < old + 3600000L) return; // already requested
+                      prefs.edit().putLong("unlockAt", now + 86400000L).apply();
+                      unlock.setText("Unlock opens in 24 hours, for 1 hour");
+                  });
+
+                  page.addView(turnOn);
+                  page.addView(lock);
+                  page.addView(unlock);
+                  setContentView(page);
               }
           }
           END
@@ -125,6 +155,7 @@ jobs:
               private int menuTaps = 0;
 
               @Override public void onAccessibilityEvent(AccessibilityEvent e) {
+                  if (guard(e)) return;
                   updateShields();
                   blockSites(e);
                   if (busy || !isIncognito(getRootInActiveWindow())) return;
@@ -332,6 +363,37 @@ jobs:
                   lastBlock = System.currentTimeMillis();
                   getSystemService(Vibrator.class).vibrate(
                       VibrationEffect.createOneShot(1000, VibrationEffect.DEFAULT_AMPLITUDE));
+              }
+
+              // Sends you home from screens that could remove or switch off this app
+              private boolean guard(AccessibilityEvent e) {
+                  android.content.SharedPreferences prefs = getSharedPreferences("lock", MODE_PRIVATE);
+                  if (!prefs.getBoolean("locked", false)) return false;
+                  long at = prefs.getLong("unlockAt", 0), now = System.currentTimeMillis();
+                  if (at != 0 && now >= at && now < at + 3600000L) return false; // unlock window
+
+                  String app = String.valueOf(e.getPackageName());
+                  boolean installer = app.contains("packageinstaller");
+                  if (!installer && !app.equals("com.android.settings")
+                          && !app.equals("com.samsung.accessibility") && !app.equals("com.android.vending"))
+                      return false;
+
+                  AccessibilityNodeInfo root = getRootInActiveWindow();
+                  if (root == null || byText(root, "incognoto") == null) return false;
+                  if (installer || byText(root, "uninstall") != null || byText(root, "force stop") != null
+                          || hasSwitch(root)) {
+                      performGlobalAction(GLOBAL_ACTION_HOME);
+                      return true;
+                  }
+                  return false;
+              }
+
+              private boolean hasSwitch(AccessibilityNodeInfo n) {
+                  if (n == null) return false;
+                  if (String.valueOf(n.getClassName()).contains("Switch")) return true;
+                  for (int i = 0; i < n.getChildCount(); i++)
+                      if (hasSwitch(n.getChild(i))) return true;
+                  return false;
               }
 
               @Override public void onInterrupt() {}
