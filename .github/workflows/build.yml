@@ -56,6 +56,7 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'END'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <uses-permission android:name="android.permission.VIBRATE"/>
+            <queries><package android:name="com.android.chrome"/></queries>
             <application android:label="Incognito Closer" android:icon="@drawable/icon">
               <activity android:name=".MainActivity" android:exported="true">
                 <intent-filter>
@@ -109,98 +110,112 @@ jobs:
           cat > app/src/main/java/com/me/closer/CloserService.java <<'END'
           package com.me.closer;
           import android.accessibilityservice.AccessibilityService;
+          import android.accessibilityservice.GestureDescription;
+          import android.content.Intent;
+          import android.media.AudioManager;
           import android.os.Handler;
           import android.os.Looper;
+          import android.os.SystemClock;
           import android.os.VibrationEffect;
           import android.os.Vibrator;
+          import android.view.View;
+          import android.view.WindowManager;
           import android.view.accessibility.AccessibilityEvent;
           import android.view.accessibility.AccessibilityNodeInfo;
+          import android.view.accessibility.AccessibilityWindowInfo;
 
           public class CloserService extends AccessibilityService {
-              private static final String ID = "com.android.chrome:id/";
+              private static final String CHROME = "com.android.chrome";
               private final Handler handler = new Handler(Looper.getMainLooper());
               private boolean busy = false;
+              private long deadline, waitUntil, closeTapped, lastTouch, ownTap;
+              private View watcher;
 
               @Override public void onAccessibilityEvent(AccessibilityEvent e) {
                   if (busy || !isIncognito(getRootInActiveWindow())) return;
                   busy = true;
-                  getSystemService(Vibrator.class).vibrate(
-                      VibrationEffect.createOneShot(1000, VibrationEffect.DEFAULT_AMPLITUDE));
-                  // Pull down notifications and tap "Close all Incognito tabs"
+                  deadline = now() + 30000;
+                  waitUntil = closeTapped = lastTouch = 0;
+                  buzz(1000);
                   watchTouches();
-                  performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS);
-                  step(0, 0);
+                  handler.post(tick);
               }
 
-              private void step(int stage, int tries) {
-                  handler.postDelayed(() -> {
-                      for (AccessibilityNodeInfo root : roots()) {
-                          if (!"com.android.systemui".contentEquals(String.valueOf(root.getPackageName()))) continue;
-                          if (click(byText(root, "incognito tabs"))) { closeShade(); return; }
-                          if (tries % 25 == 24) scroll(root);
-                      }
-                      // Swiped away? Pull the panel down again
-                      if (tries % 5 == 4) performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS);
-                      if (tries < 750) step(stage, tries + 1); // about 15 seconds or more
-                      else closeShade(); // could not find the notification
-                  }, 20);
-              }
+              // Looks at the screen and does whatever is needed next, so it can resume from anywhere
+              private final Runnable tick = new Runnable() {
+                  @Override public void run() {
+                      if (now() > deadline) { done(true); return; }
+                      AccessibilityNodeInfo active = getRootInActiveWindow();
+                      String app = active == null ? "" : String.valueOf(active.getPackageName());
 
-              private boolean scroll(AccessibilityNodeInfo n) {
-                  if (n == null) return false;
-                  if (n.isScrollable() && n.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) return true;
-                  for (int i = 0; i < n.getChildCount(); i++)
-                      if (scroll(n.getChild(i))) return true;
+                      // Never get in the way of a phone call
+                      if (getSystemService(AudioManager.class).getMode() != AudioManager.MODE_NORMAL
+                              || app.contains("dialer") || app.contains("incallui")) { done(false); return; }
+
+                      if (now() >= waitUntil && act(app)) return;
+                      handler.postDelayed(this, 40);
+                  }
+              };
+
+              // Returns true when the job is finished
+              private boolean act(String app) {
+                  if (app.equals("com.android.systemui")) {
+                      performGlobalAction(GLOBAL_ACTION_BACK);
+                      waitUntil = now() + 200;
+                      return false;
+                  }
+                  if (!app.isEmpty() && !app.equals(CHROME)) {
+                      // You left Chrome: bring it straight back
+                      Intent open = getPackageManager().getLaunchIntentForPackage(CHROME);
+                      if (open != null) startActivity(open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                      waitUntil = now() + 300;
+                      return false;
+                  }
+
+                  AccessibilityNodeInfo confirm = find(null, "close all tabs and groups");
+                  if (confirm == null && closeTapped > 0) confirm = find("positive_button", null);
+                  if (click(confirm)) { done(true); return true; }
+
+                  // No confirm box appeared and you did not interfere: it is closed
+                  if (closeTapped > lastTouch && now() - closeTapped > 2000) { done(true); return true; }
+
+                  AccessibilityNodeInfo item = find(null, "close all incognito tabs");
+                  if (item == null) item = find(null, "close incognito tabs");
+                  if (click(item)) {
+                      closeTapped = now();
+                      waitUntil = now() + 150;
+                  } else if (closeTapped > lastTouch) {
+                      return false; // waiting for the confirm box
+                  } else if (click(find("tab_switcher_button", null))) {
+                      waitUntil = now() + 700;
+                  } else if (click(find("menu_button", null))) {
+                      waitUntil = now() + 500;
+                  }
                   return false;
               }
 
-              private void closeShade() {
-                  handler.postDelayed(() -> {
-                      if (android.os.Build.VERSION.SDK_INT >= 31)
-                          performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE);
-                      finish();
-                  }, 30);
-              }
-
-              private java.util.List<AccessibilityNodeInfo> roots() {
-                  java.util.List<AccessibilityNodeInfo> list = new java.util.ArrayList<>();
-                  AccessibilityNodeInfo active = getRootInActiveWindow();
-                  if (active != null) list.add(active);
-                  for (android.view.accessibility.AccessibilityWindowInfo w : getWindows()) {
-                      AccessibilityNodeInfo r = w.getRoot();
-                      if (r != null) list.add(r);
-                  }
-                  return list;
-              }
-
-              private void finish() {
+              private void done(boolean goHome) {
+                  handler.removeCallbacks(tick);
                   stopWatching();
-                  handler.postDelayed(() -> busy = false, 250);
+                  if (goHome) handler.postDelayed(() -> performGlobalAction(GLOBAL_ACTION_HOME), 300);
+                  handler.postDelayed(() -> busy = false, 800);
               }
 
-              private android.view.View watcher;
-
-              // A tiny invisible window that is told about touches elsewhere, without blocking them
-              private void watchTouches() {
-                  if (watcher != null) return;
-                  watcher = new android.view.View(this);
-                  watcher.setOnTouchListener((v, event) -> {
-                      getSystemService(Vibrator.class).vibrate(
-                          VibrationEffect.createOneShot(200, VibrationEffect.DEFAULT_AMPLITUDE));
-                      return false;
-                  });
-                  getSystemService(android.view.WindowManager.class).addView(watcher,
-                      new android.view.WindowManager.LayoutParams(1, 1,
-                          android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                          android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                              | android.view.WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
-                          android.graphics.PixelFormat.TRANSLUCENT));
-              }
-
-              private void stopWatching() {
-                  if (watcher == null) return;
-                  getSystemService(android.view.WindowManager.class).removeView(watcher);
-                  watcher = null;
+              // Searches every window for a Chrome button id, or for some text
+              private AccessibilityNodeInfo find(String id, String text) {
+                  java.util.List<AccessibilityNodeInfo> roots = new java.util.ArrayList<>();
+                  AccessibilityNodeInfo active = getRootInActiveWindow();
+                  if (active != null) roots.add(active);
+                  for (AccessibilityWindowInfo w : getWindows()) {
+                      AccessibilityNodeInfo r = w.getRoot();
+                      if (r != null) roots.add(r);
+                  }
+                  for (AccessibilityNodeInfo root : roots) {
+                      if (!CHROME.contentEquals(String.valueOf(root.getPackageName()))) continue;
+                      AccessibilityNodeInfo found = id != null ? byId(root, id) : byText(root, text);
+                      if (found != null) return found;
+                  }
+                  return null;
               }
 
               private boolean isIncognito(AccessibilityNodeInfo root) {
@@ -212,15 +227,13 @@ jobs:
               }
 
               private AccessibilityNodeInfo byId(AccessibilityNodeInfo root, String id) {
-                  if (root == null) return null;
-                  for (AccessibilityNodeInfo n : root.findAccessibilityNodeInfosByViewId(ID + id))
+                  for (AccessibilityNodeInfo n : root.findAccessibilityNodeInfosByViewId(CHROME + ":id/" + id))
                       if (n.isVisibleToUser()) return n;
                   return null;
               }
 
               private AccessibilityNodeInfo byText(AccessibilityNodeInfo n, String text) {
                   if (n == null) return null;
-                  // Skip web page content so articles about incognito don't trigger it
                   if ("android.webkit.WebView".contentEquals(String.valueOf(n.getClassName()))) return null;
                   CharSequence t = n.getText();
                   if (t != null && n.isVisibleToUser() && t.toString().toLowerCase().contains(text)) return n;
@@ -240,9 +253,47 @@ jobs:
                   if (r.isEmpty()) return false;
                   android.graphics.Path path = new android.graphics.Path();
                   path.moveTo(r.centerX(), r.centerY());
-                  return dispatchGesture(new android.accessibilityservice.GestureDescription.Builder()
-                      .addStroke(new android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 50))
-                      .build(), null, null);
+                  ownTap = now();
+                  return dispatchGesture(new GestureDescription.Builder()
+                      .addStroke(new GestureDescription.StrokeDescription(path, 0, 50)).build(), null, null);
+              }
+
+              // A tiny invisible window that is told about touches elsewhere
+              private void watchTouches() {
+                  if (watcher != null) return;
+                  watcher = new View(this);
+                  watcher.setOnTouchListener((v, event) -> {
+                      if (now() - ownTap > 200) {
+                          lastTouch = now();
+                          waitUntil = now() + 100; // react right after your touch
+                          buzz(200);
+                      }
+                      return false;
+                  });
+                  getSystemService(WindowManager.class).addView(watcher, new WindowManager.LayoutParams(1, 1,
+                      WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                          | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+                      android.graphics.PixelFormat.TRANSLUCENT));
+              }
+
+              private void stopWatching() {
+                  if (watcher == null) return;
+                  getSystemService(WindowManager.class).removeView(watcher);
+                  watcher = null;
+              }
+
+              private void buzz(int ms) {
+                  getSystemService(Vibrator.class).vibrate(
+                      VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE));
+              }
+
+              private long now() { return SystemClock.uptimeMillis(); }
+
+              @Override public boolean onUnbind(Intent i) {
+                  handler.removeCallbacksAndMessages(null);
+                  stopWatching();
+                  return false;
               }
 
               @Override public void onInterrupt() {}
