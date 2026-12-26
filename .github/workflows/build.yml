@@ -55,6 +55,10 @@ jobs:
 
           cat > app/src/main/AndroidManifest.xml <<'END'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <uses-permission android:name="android.permission.USE_EXACT_ALARM"/>
+            <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+            <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32"/>
             <uses-permission android:name="android.permission.VIBRATE"/>
             <application android:label="Incognoto" android:icon="@drawable/icon" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true">
@@ -71,6 +75,9 @@ jobs:
                 <meta-data android:name="android.accessibilityservice"
                     android:resource="@xml/service"/>
               </service>
+              <receiver android:name=".Alarm" android:exported="false">
+                <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter>
+              </receiver>
             </application>
           </manifest>
           END
@@ -84,6 +91,50 @@ jobs:
               android:canRetrieveWindowContent="true"
               android:notificationTimeout="0"
               android:packageNames="com.android.chrome,ai.character.app,com.android.settings,com.samsung.accessibility,com.android.vending,com.google.android.packageinstaller,com.samsung.android.packageinstaller,com.microsoft.emmx,org.mozilla.firefox,org.mozilla.focus,com.sec.android.app.sbrowser,com.opera.browser,com.opera.mini.native,com.opera.gx,com.UCMobile.intl,com.brave.browser,com.duckduckgo.mobile.android,com.yandex.browser"/>
+          END
+
+          cat > app/src/main/java/com/me/closer/Alarm.java <<'END'
+          package com.me.closer;
+          import android.app.AlarmManager;
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+
+          public class Alarm extends BroadcastReceiver {
+              static void schedule(Context c) {
+                  long at = c.getSharedPreferences("lock", Context.MODE_PRIVATE).getLong("unlockAt", 0);
+                  if (at <= System.currentTimeMillis()) return;
+                  PendingIntent ring = PendingIntent.getBroadcast(c, 0, new Intent(c, Alarm.class),
+                      PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+                  AlarmManager alarms = c.getSystemService(AlarmManager.class);
+                  try {
+                      alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, ring);
+                  } catch (SecurityException e) {
+                      alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, ring);
+                  }
+              }
+
+              @Override public void onReceive(Context c, Intent i) {
+                  // A restart clears alarms, so set it again
+                  if (Intent.ACTION_BOOT_COMPLETED.equals(i.getAction())) { schedule(c); return; }
+                  NotificationManager manager = c.getSystemService(NotificationManager.class);
+                  manager.createNotificationChannel(new NotificationChannel(
+                      "unlock", "Unlock", NotificationManager.IMPORTANCE_HIGH));
+                  PendingIntent open = PendingIntent.getActivity(c, 0,
+                      new Intent(c, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+                  manager.notify(1, new Notification.Builder(c, "unlock")
+                      .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+                      .setContentTitle("Incognoto unlock window is open")
+                      .setContentText("It closes in 1 hour. Still want to stay protected? Keep it locked.")
+                      .setContentIntent(open)
+                      .setAutoCancel(true)
+                      .build());
+              }
+          }
           END
 
           cat > app/src/main/java/com/me/closer/MainActivity.java <<'END'
@@ -110,6 +161,8 @@ jobs:
               @Override protected void onCreate(Bundle b) {
                   super.onCreate(b);
                   prefs = getSharedPreferences("lock", MODE_PRIVATE);
+                  if (android.os.Build.VERSION.SDK_INT >= 33)
+                      requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, 1);
               }
 
               // Redraw every time you come back, so the status stays up to date
@@ -157,10 +210,40 @@ jobs:
                   } else if (!pending) {
                       button("Request unlock (24 hour wait)", "#3A3E5C", () -> {
                           prefs.edit().putLong("unlockAt", System.currentTimeMillis() + 86400000L).apply();
+                          Alarm.schedule(this);
                           draw();
                       });
                   }
+                  handler.removeCallbacksAndMessages(null);
+                  if (locked && pending) countdown(at);
                   setContentView(page);
+              }
+
+              private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+
+              // Counts down to the unlock, then to the end of the 1 hour window
+              private void countdown(long at) {
+                  TextView clock = new TextView(this);
+                  clock.setTextSize(40);
+                  clock.setTextColor(Color.WHITE);
+                  clock.setGravity(Gravity.CENTER);
+                  clock.setPadding(0, dp(24), 0, 0);
+                  page.addView(clock);
+                  boolean waiting = System.currentTimeMillis() < at;
+                  long end = waiting ? at : at + 3600000L;
+                  handler.post(new Runnable() {
+                      @Override public void run() {
+                          long left = (end - System.currentTimeMillis()) / 1000;
+                          if (left <= 0) { draw(); return; }
+                          clock.setText(String.format("%02d:%02d:%02d", left / 3600, left / 60 % 60, left % 60));
+                          handler.postDelayed(this, 1000);
+                      }
+                  });
+              }
+
+              @Override protected void onPause() {
+                  super.onPause();
+                  handler.removeCallbacksAndMessages(null);
               }
 
               private void text(String words, int size, String color) {
