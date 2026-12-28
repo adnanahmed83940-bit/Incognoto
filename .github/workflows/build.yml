@@ -181,10 +181,7 @@ jobs:
                   AccessibilityNodeInfo root = service.getRootInActiveWindow();
                   if (root == null) return false;
                   String app = String.valueOf(root.getPackageName());
-                  return Arrays.asList("com.android.chrome", "com.twitter.android",
-                      "com.sec.android.gallery3d", "com.sec.android.app.myfiles", "com.samsung.android.video",
-                      "com.google.android.apps.photos", "org.videolan.vlc", "com.mxtech.videoplayer.ad")
-                      .contains(app);
+                  return app.equals("com.android.chrome") || app.equals("com.twitter.android");
               }
 
               private boolean isNude(Bitmap screen) {
@@ -808,11 +805,7 @@ jobs:
                   scanner = new Scanner(this, () -> {
                       if (System.currentTimeMillis() - lastBlock < 1500) return;
                       block();
-                      AccessibilityNodeInfo root = getRootInActiveWindow();
-                      String app = root == null ? "" : String.valueOf(root.getPackageName());
-                      // Browser and X go to Google, gallery and players go to the home screen
-                      if (app.equals(CHROME) || app.equals("com.twitter.android")) toGoogle();
-                      else performGlobalAction(GLOBAL_ACTION_HOME);
+                      toGoogle();
                   });
               }
 
