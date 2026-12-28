@@ -646,25 +646,59 @@ jobs:
 
               // Sends you home from screens that could remove or switch off this app
               private boolean guard(AccessibilityEvent e) {
+                  return checkGuard();
+              }
+
+              private final Runnable recheck = () -> checkGuard();
+              private android.view.View wall;
+
+              private boolean checkGuard() {
+                  handler.removeCallbacks(recheck);
                   android.content.SharedPreferences prefs = getSharedPreferences("lock", MODE_PRIVATE);
                   if (!prefs.getBoolean("locked", false)) return false;
                   long at = prefs.getLong("unlockAt", 0), now = System.currentTimeMillis();
                   if (at != 0 && now >= at && now < at + 3600000L) return false; // unlock window
 
-                  String app = String.valueOf(e.getPackageName());
+                  AccessibilityNodeInfo root = getRootInActiveWindow();
+                  if (root == null) return false;
+                  String app = String.valueOf(root.getPackageName());
                   boolean installer = app.contains("packageinstaller");
                   if (!installer && !app.equals("com.android.settings")
                           && !app.equals("com.samsung.accessibility") && !app.equals("com.android.vending"))
                       return false;
 
-                  AccessibilityNodeInfo root = getRootInActiveWindow();
-                  if (root == null || byText(root, "incognoto") == null) return false;
-                  if (installer || byText(root, "uninstall") != null || byText(root, "force stop") != null
-                          || hasSwitch(root)) {
-                      performGlobalAction(GLOBAL_ACTION_HOME);
+                  if (has(root, "incognoto") && (installer || has(root, "force stop")
+                          || has(root, "uninstall") || hasSwitch(root))) {
+                      slam();
                       return true;
                   }
+                  // Still on a risky screen: look again in a moment, without waiting for Android to say so
+                  handler.postDelayed(recheck, 30);
                   return false;
+              }
+
+              private boolean has(AccessibilityNodeInfo root, String text) {
+                  return !root.findAccessibilityNodeInfosByText(text).isEmpty();
+              }
+
+              // Swallows every touch for under a second while going home
+              private void slam() {
+                  android.view.WindowManager screen = getSystemService(android.view.WindowManager.class);
+                  if (wall == null) {
+                      wall = new android.view.View(this);
+                      wall.setOnTouchListener((v, event) -> true);
+                      screen.addView(wall, new android.view.WindowManager.LayoutParams(-1, -1,
+                          android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                          android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                              | android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                              | android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                          android.graphics.PixelFormat.TRANSLUCENT));
+                      handler.postDelayed(() -> {
+                          screen.removeView(wall);
+                          wall = null;
+                      }, 700);
+                  }
+                  performGlobalAction(GLOBAL_ACTION_HOME);
               }
 
               private boolean hasSwitch(AccessibilityNodeInfo n) {
