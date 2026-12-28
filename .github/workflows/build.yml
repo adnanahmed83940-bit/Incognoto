@@ -673,6 +673,14 @@ jobs:
 
                   boolean ours = has(root, "incognoto");
                   coverButtons(ours ? root : null);
+                  if (ours) lastOurs = now;
+                  // The "Force stop?" popup does not name the app, so go by the page you just came from
+                  if (!ours && now - lastOurs < 60000 && has(root, "force stop")
+                          && !root.findAccessibilityNodeInfosByViewId("android:id/button1").isEmpty()) {
+                      performGlobalAction(GLOBAL_ACTION_BACK);
+                      slam();
+                      return true;
+                  }
                   if (ours && (installer || has(root, "force stop")
                           || has(root, "uninstall") || hasSwitch(root))) {
                       slam();
@@ -680,6 +688,8 @@ jobs:
                   }
                   return false;
               }
+
+              private long lastOurs = 0;
 
               private android.view.View strip;
               private int stripTop;
